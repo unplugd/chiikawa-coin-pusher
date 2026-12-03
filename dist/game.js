@@ -5,8 +5,8 @@ const stage=$("stage"),loading=$("loading"),loadingTitle=$("loading-title"),load
 const canvas=$("game-canvas"),laneLabel=$("lane-label"),walletEl=$("wallet"),coinMaxEl=document.querySelector(".coin-max"),payoutEl=$("payouts"),ticketsEl=$("tickets"),regenEl=$("regen"),regenProgress=$("regen-progress");
 const eventMessage=$("event-message"),eventSub=$("event-sub"),toastEl=$("toast"),missionAlert=$("mission-alert");
 const soundToggle=$("sound-toggle"),screenDialog=$("screen-dialog"),screenBody=$("screen-body"),navButtons=[...document.querySelectorAll(".nav-btn")];
-let THREE,RAPIER,renderer,scene,camera,world,eventQueue,pusherBody,pusherRig,targetRing,targetBeam,fallbackCanvas,fallbackCtx,chiikawaFabricMap=null;
-let W=0,H=0,lastTime=0,accumulator=0,elapsed=0,dropX=0,toastClock=0,uiClock=0,lastDropAt=0,lastTouchEnd=0,lastImpactSoundAt=0,currentScreen="game",activeMissionEntity=null,missionAlertClock=0;
+let THREE,RAPIER,renderer,scene,camera,raycaster,world,eventQueue,pusherBody,pusherRig,targetRing,targetBeam,fallbackCanvas,fallbackCtx,chiikawaFabricMap=null;
+let W=0,H=0,lastTime=0,accumulator=0,elapsed=0,dropX=0,dropZ=0,dropY=0,dropSurfaceLevel=0,dropOnSlope=true,toastClock=0,uiClock=0,lastDropAt=0,lastTouchEnd=0,lastImpactSoundAt=0,currentScreen="game",activeMissionEntity=null,missionAlertClock=0;
 let entities=[],coinMeshes=[],materials={},audioCtx=null,soundOn=true,vibrationOn=true,booted=false,disposed=false;
 const STEP=1/60,COIN_R=.34,COIN_H=.105,DROP_Z=-2.45,SLOPE_CENTER_Z=-2.55,SLOPE_CENTER_Y=1.68,SLOPE_ANGLE=24*Math.PI/180;
 const names={chiikawa:"치이카와",hachiware:"하치와레",usagi:"우사기",momonga:"모몽가",kurimanju:"쿠리만쥬",rakko:"라코",shisa:"시사",furuhonya:"후루혼야(카니짱)"};
@@ -107,8 +107,8 @@ function makeCoinMesh(){
   const top=new THREE.Mesh(materials.faceGeo,materials.coinFace);top.position.y=COIN_H/2+.002;top.castShadow=true;group.add(top);
   return group;
 }
-function dropDepth(){return DROP_Z;}
-function dropSurfaceY(){return SLOPE_CENTER_Y-Math.sin(SLOPE_ANGLE)*(DROP_Z-SLOPE_CENTER_Z)+.04*Math.cos(SLOPE_ANGLE);}
+function dropDepth(){return dropZ;}
+function dropSurfaceY(z=DROP_Z){return SLOPE_CENTER_Y+.04*Math.cos(SLOPE_ANGLE)-Math.tan(SLOPE_ANGLE)*(z-(SLOPE_CENTER_Z+.04*Math.sin(SLOPE_ANGLE)));}
 function createCoin(x,y,z,settled){
   const bodyDesc=RAPIER.RigidBodyDesc.dynamic().setTranslation(x,y,z).setLinearDamping(.13).setAngularDamping(.24);
   const body=world.createRigidBody(bodyDesc);body.enableCcd(true);
@@ -116,7 +116,7 @@ function createCoin(x,y,z,settled){
   world.createCollider(collider,body);
   const visual=makeCoinMesh();scene.add(visual);
   if(settled){body.setLinvel({x:0,y:0,z:0},true);body.setAngvel({x:0,y:0,z:0},true);}
-  const e={type:"coin",body,visual,rewarded:false,removeAt:0,settled:!!settled};entities.push(e);coinMeshes.push(e);return e;
+  const e={type:"coin",body,visual,rewarded:false,removeAt:0,settled:!!settled};visual.userData.entity=e;entities.push(e);coinMeshes.push(e);return e;
 }
 function makePlushVisual(type){
   const palettes={chiikawa:{main:0xfffbf7,inner:0xffb4c3,accent:0xf0d7d2},hachiware:{main:0xf7f7f2,inner:0xffb4c3,accent:0x6dbce6},usagi:{main:0xffdc6b,inner:0xff91aa,accent:0xe6ae39},momonga:{main:0xded9eb,inner:0xff9dbd,accent:0x8977b7},kurimanju:{main:0xd7bd9b,inner:0xffc5b0,accent:0x8b5b3d},rakko:{main:0x969ba8,inner:0xffd0b7,accent:0x504a5b},shisa:{main:0xf2a24e,inner:0xf8d46e,accent:0xd76e61},furuhonya:{main:0xe8cfaa,inner:0xffb7c9,accent:0x6e9875}};
@@ -189,11 +189,12 @@ function createPlush(type,x,y,z){
   const body=world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x,y,z).setLinearDamping(.38).setAngularDamping(.62));
   body.enableCcd(true);
   world.createCollider(RAPIER.ColliderDesc.cuboid(.28,.39,.27).setDensity(1.7).setFriction(.62).setRestitution(.025),body);
-  const visual=makePlushVisual(type);scene.add(visual);const e={type:"plush",kind:type,body,visual,rewarded:false,removeAt:0};entities.push(e);return e;
+  const visual=makePlushVisual(type);scene.add(visual);const e={type:"plush",kind:type,body,visual,rewarded:false,removeAt:0};visual.userData.entity=e;entities.push(e);return e;
 }
 function createWorld(){
   scene=new THREE.Scene();scene.background=new THREE.Color(0x100e19);scene.fog=new THREE.Fog(0x100e19,11,25);
   camera=new THREE.PerspectiveCamera(35,1,.1,80);camera.position.set(0,7.7,10.8);camera.lookAt(0,.7,-.15);
+  raycaster=new THREE.Raycaster();dropZ=DROP_Z;dropSurfaceLevel=dropSurfaceY(dropZ);dropY=dropSurfaceLevel+.85;
   try{
     renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:false,powerPreference:"high-performance"});
     renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.7));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.12;
@@ -299,14 +300,14 @@ function buildCabinet(){
   for(let i=0;i<8;i++)addCylinderVisual(.025,.018,{x:-.72+i*.2,y:-.31,z:2.71},i%2?materials.neonBlue:materials.neonPink,16);
   const ambientHalo=new THREE.Mesh(new THREE.PlaneGeometry(12,10),new THREE.MeshBasicMaterial({color:0x171320,side:THREE.DoubleSide}));
   ambientHalo.position.set(0,-1.35,.25);ambientHalo.rotation.x=-Math.PI/2;scene.add(ambientHalo);
-  targetRing=mesh(new THREE.TorusGeometry(.43,.018,10,48),materials.neonBlue,{x:0,y:dropSurfaceY(),z:dropDepth()});targetRing.rotation.x=Math.PI/2+SLOPE_ANGLE;
-  targetBeam=mesh(new THREE.CylinderGeometry(.012,.07,.55,12,1,true),new THREE.MeshBasicMaterial({color:0x72dded,transparent:true,opacity:.17}),{x:0,y:dropSurfaceY()+.28,z:dropDepth()});
+  targetRing=mesh(new THREE.TorusGeometry(.43,.018,10,48),materials.neonBlue,{x:dropX,y:dropSurfaceLevel+.025,z:dropDepth()});targetRing.rotation.x=Math.PI/2+SLOPE_ANGLE;
+  targetBeam=mesh(new THREE.CylinderGeometry(.012,.07,.55,12,1,true),new THREE.MeshBasicMaterial({color:0x72dded,transparent:true,opacity:.17}),{x:dropX,y:(dropY+dropSurfaceLevel)/2,z:dropDepth()});targetBeam.scale.y=(dropY-dropSurfaceLevel)/.55;
 }
 function fillPlayfield(){
   // Two shelves of flat metal coins, with deliberately visible vertical stacks.
   const xs=[-2.55,-1.82,-1.09,-.36,.36,1.09,1.82,2.55];
   const upperZ=[-2.62,-1.97,-1.62];
-  upperZ.forEach((z,row)=>xs.forEach((x,col)=>{if((row*7+col)%9!==4){const y=SLOPE_CENTER_Y-Math.sin(SLOPE_ANGLE)*(z-SLOPE_CENTER_Z)+.04*Math.cos(SLOPE_ANGLE)+COIN_H/2+.004;createCoin(x,y,z,true);}}));
+  upperZ.forEach((z,row)=>xs.forEach((x,col)=>{if((row*7+col)%9!==4){const y=dropSurfaceY(z)+COIN_H/2+.004;createCoin(x,y,z,true);}}));
   const lowerZ=[-.18,.49,1.16,1.79];
   lowerZ.forEach((z,row)=>xs.forEach((x,col)=>{if((row*11+col*3)%13===3)return;const stack=((row+col)%7===2)?3:((row*3+col)%11===7?2:1);for(let n=0;n<stack;n++)createCoin(x,.22+COIN_H/2+.004+n*(COIN_H+.004),z,true);}));
   // Plush prizes are physical bodies in the same simulation.
@@ -350,9 +351,9 @@ function claimDailyBonus(){
 }
 function spawnCoin(){
   applyRecharge();if(saveData.wallet<1){showToast("코인이 충전될 때까지 기다려 주세요.");return;}
-  // Coins land on the fixed sloped upper plate, then feed onto the moving shelf.
+  // Drop from above the exact surface position selected by the player.
   if(saveData.drops===0){elapsed=0;if(!saveData.nextMissionAt)saveData.nextMissionAt=Date.now()+randomMissionDelay();}
-  const wasFull=saveData.wallet>=coinCapacity();createCoin(dropX,2.3,dropDepth(),false);saveData.wallet--;if(wasFull)saveData.lastRechargeAt=Date.now();saveData.drops++;coinSound();updateUI();
+  const wasFull=saveData.wallet>=coinCapacity();createCoin(dropX,dropY,dropDepth(),false);saveData.wallet--;if(wasFull)saveData.lastRechargeAt=Date.now();saveData.drops++;coinSound();updateUI();
 }
 function queueDrops(n=1){activateAudio();applyRecharge();const amount=Math.max(1,Math.floor(n));if(saveData.wallet<amount){if(Date.now()-lastDropAt>900){showToast("코인이 부족해요. 10초마다 1개씩 충전돼요.");lastDropAt=Date.now();}updateUI();return;}for(let i=0;i<amount;i++)spawnCoin();}
 function addCoinReward(e){
@@ -448,7 +449,7 @@ function drawFallback(){
   poly([[-2.94,.165,z+.95],[2.94,.165,z+.95],[2.94,1.145,z+.95],[-2.94,1.145,z+.95]],"#30293d","#ff91b8",2);
   line([[-2.75,.61,z+1.02],[2.75,.61,z+1.02]],"#ff8db5",3);
   for(let i=0;i<11;i++){const q=p(-2.5+i*.5,.66,z+1.04);c.beginPath();c.arc(q.x,q.y,Math.max(2,W*.003),0,Math.PI*2);c.fillStyle=i%2?"#72dded":"#ff8db5";c.shadowColor=c.fillStyle;c.shadowBlur=9;c.fill();c.shadowBlur=0;}
-  const markerTop=p(dropX,2.35,DROP_Z),markerBase=p(dropX,dropSurfaceY(),DROP_Z),markerRadius=.43*sx;
+  const markerTop=p(dropX,dropY,dropDepth()),markerBase=p(dropX,dropSurfaceLevel,dropDepth()),markerRadius=.43*sx;
   const beam=c.createLinearGradient(markerTop.x,markerTop.y,markerBase.x,markerBase.y);beam.addColorStop(0,"#72dded00");beam.addColorStop(1,"#72dded52");c.fillStyle=beam;c.beginPath();c.moveTo(markerTop.x-markerRadius*.28,markerTop.y);c.lineTo(markerTop.x+markerRadius*.28,markerTop.y);c.lineTo(markerBase.x+markerRadius*.18,markerBase.y);c.lineTo(markerBase.x-markerRadius*.18,markerBase.y);c.closePath();c.fill();
   c.beginPath();c.ellipse(markerBase.x,markerBase.y,markerRadius,markerRadius*.27,0,0,Math.PI*2);c.strokeStyle="#72dded";c.lineWidth=2;c.shadowColor="#72dded";c.shadowBlur=12;c.stroke();c.shadowBlur=0;
   // Draw actual Rapier bodies; the fallback changes only rendering, never collision or motion.
@@ -501,10 +502,47 @@ function drawFallback(){
   // Soft vignette and lens-like highlight sell the glass-front cabinet view.
   const vignette=c.createRadialGradient(W*.5,H*.46,Math.min(W,H)*.22,W*.5,H*.48,Math.max(W,H)*.78);vignette.addColorStop(.68,"#0000");vignette.addColorStop(1,"#08071088");c.fillStyle=vignette;c.fillRect(0,0,W,H);
 }
-function setLane(clientX){
-  const r=stage.getBoundingClientRect();const n=clamp((clientX-r.left)/r.width,.09,.91);
-  dropX=(n-.5)*5.25;const lane=clamp(Math.round(n*5),1,5);laneLabel.textContent=String(lane).padStart(2,"0");
-  if(targetRing)targetRing.position.x=dropX;if(targetBeam)targetBeam.position.x=dropX;
+function setDropPosition(clientX,clientY){
+  const rect=stage.getBoundingClientRect();if(!rect.width||!rect.height)return false;
+  const candidates=[];
+  if(renderer&&raycaster&&camera){
+    const ndc=new THREE.Vector2(((clientX-rect.left)/rect.width)*2-1,1-((clientY-rect.top)/rect.height)*2);
+    raycaster.setFromCamera(ndc,camera);
+    const addHit=(plane,type,contains,surfaceY)=>{const point=raycaster.ray.intersectPlane(plane,new THREE.Vector3());if(!point||!contains(point))return;candidates.push({x:clamp(point.x,-2.62,2.62),z:point.z,y:surfaceY(point),type,distance:raycaster.ray.origin.distanceTo(point)});};
+    raycaster.intersectObjects(entities.map(e=>e.visual),true).forEach(hit=>{
+      let root=hit.object;while(root&&!root.userData.entity)root=root.parent;const entity=root&&root.userData.entity;if(!entity||Math.abs(hit.point.x)>2.62)return;
+      const position=entity.body.translation();let surfaceY;
+      if(entity.type==="coin"){const q=entity.body.rotation(),axisY=Math.abs(1-2*(q.x*q.x+q.z*q.z));surfaceY=position.y+COIN_H*.5*axisY+COIN_R*Math.sqrt(Math.max(0,1-axisY*axisY));}
+      else surfaceY=position.y+.39;
+      candidates.push({x:clamp(hit.point.x,-2.62,2.62),z:hit.point.z,y:surfaceY,type:entity.type,distance:hit.distance});
+    });
+    const slopeNormal=new THREE.Vector3(0,Math.cos(SLOPE_ANGLE),Math.sin(SLOPE_ANGLE));
+    const slopePoint=new THREE.Vector3(0,SLOPE_CENTER_Y+.04*Math.cos(SLOPE_ANGLE),SLOPE_CENTER_Z+.04*Math.sin(SLOPE_ANGLE));
+    const slopePlane=new THREE.Plane().setFromNormalAndCoplanarPoint(slopeNormal,slopePoint);
+    addHit(slopePlane,"slope",p=>Math.abs(p.x)<=2.62&&Math.abs((p.z-SLOPE_CENTER_Z)*Math.cos(SLOPE_ANGLE)-(p.y-SLOPE_CENTER_Y)*Math.sin(SLOPE_ANGLE))<=.32,p=>dropSurfaceY(p.z));
+    if(pusherBody){const push=pusherBody.translation(),topY=push.y+.105,pushPlane=new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(0,1,0),new THREE.Vector3(0,topY,0));addHit(pushPlane,"pusher",p=>Math.abs(p.x)<=2.62&&Math.abs(p.z-push.z)<=.64,()=>topY);}
+    const deckY=.22,deckPlane=new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(0,1,0),new THREE.Vector3(0,deckY,0));
+    addHit(deckPlane,"deck",p=>Math.abs(p.x)<=2.62&&p.z>=-2.79&&p.z<=2.07,()=>deckY);
+    candidates.sort((a,b)=>a.distance-b.distance);
+  }else{
+    // The 2.5D fallback uses an affine projection, so invert its board projection directly.
+    const sx=W/8.5,sy=H/6.3,sz=H/12,screenX=clientX-rect.left-W/2,screenY=clientY-rect.top-H/2,x=screenX/sx;
+    if(Math.abs(x)<=2.62){
+      const addFallback=(z,y,type,valid)=>{if(valid(z))candidates.push({x:clamp(x,-2.62,2.62),z,y,type,distance:-(y*.53+z*.848)});};
+      const deckY=.22,deckZ=(screenY+deckY*sy)/sz;addFallback(deckZ,deckY,"deck",z=>z>=-2.79&&z<=2.07);
+      if(pusherBody){const push=pusherBody.translation(),topY=push.y+.105,pushZ=(screenY+topY*sy)/sz;addFallback(pushZ,topY,"pusher",z=>Math.abs(z-push.z)<=.64);}
+      const slopeDen=sz+Math.tan(SLOPE_ANGLE)*sy,slopeZ=(screenY+(SLOPE_CENTER_Y+.04*Math.cos(SLOPE_ANGLE))*sy+Math.tan(SLOPE_ANGLE)*(SLOPE_CENTER_Z+.04*Math.sin(SLOPE_ANGLE))*sy)/slopeDen;
+      const slopeY=dropSurfaceY(slopeZ),slopeLocal=(slopeZ-SLOPE_CENTER_Z)*Math.cos(SLOPE_ANGLE)-(slopeY-SLOPE_CENTER_Y)*Math.sin(SLOPE_ANGLE);
+      addFallback(slopeZ,slopeY,"slope",z=>Math.abs(slopeLocal)<=.32);
+      candidates.sort((a,b)=>a.distance-b.distance);
+    }
+  }
+  const target=candidates[0];if(!target){showToast("게임판 안쪽을 눌러 주세요.");return false;}
+  dropX=target.x;dropZ=target.z;dropSurfaceLevel=target.y;dropY=dropSurfaceLevel+.85;dropOnSlope=target.type==="slope";
+  const laneN=clamp((dropX+2.5)/5,.02,.98),lane=clamp(Math.floor(laneN*5)+1,1,5);laneLabel.textContent=String(lane).padStart(2,"0");
+  if(targetRing){targetRing.position.set(dropX,dropSurfaceLevel+.025,dropZ);targetRing.rotation.x=dropOnSlope?Math.PI/2+SLOPE_ANGLE:Math.PI/2;}
+  if(targetBeam){targetBeam.position.set(dropX,(dropY+dropSurfaceLevel)/2,dropZ);targetBeam.scale.y=(dropY-dropSurfaceLevel)/.55;}
+  return true;
 }
 function openScreen(name){
   currentScreen=name;navButtons.forEach(b=>b.classList.toggle("active",b.dataset.screen===name));
@@ -547,7 +585,7 @@ function unlockCoinCapacity(){
   saveData.tickets-=cost;saveData.walletCapLevel++;setEvent("코인 보관 한도 확장!",`최대 보유량이 ${coinCapacity()}개로 늘었어요.`,"chiikawa",true);showToast(`코인 한도 ${coinCapacity()}개 해금`);updateUI();refreshOpenScreen();
 }
 function setupUI(){
-  stage.addEventListener("pointerdown",e=>{if(!booted||!loading.classList.contains("hidden")||!e.isPrimary||e.button!==0||e.target.closest("button"))return;e.preventDefault();setLane(e.clientX);if(vibrationOn&&navigator.vibrate&&!matchMedia("(prefers-reduced-motion: reduce)").matches)navigator.vibrate(10);queueDrops(1);});
+  stage.addEventListener("pointerdown",e=>{if(!booted||!loading.classList.contains("hidden")||!e.isPrimary||e.button!==0||e.target.closest("button"))return;e.preventDefault();if(!setDropPosition(e.clientX,e.clientY))return;if(vibrationOn&&navigator.vibrate&&!matchMedia("(prefers-reduced-motion: reduce)").matches)navigator.vibrate(10);queueDrops(1);});
   navButtons.forEach(b=>b.addEventListener("click",()=>openScreen(b.dataset.screen)));
   $("close-screen").addEventListener("click",()=>openScreen("game"));screenDialog.addEventListener("click",e=>{if(e.target===screenDialog)openScreen("game");});screenDialog.addEventListener("close",()=>{if(currentScreen!=="game"){currentScreen="game";navButtons.forEach(b=>b.classList.toggle("active",b.dataset.screen==="game"));}});
   screenBody.addEventListener("click",e=>{const action=e.target.closest("[data-action]")?.dataset.action;if(!action)return;if(action==="daily")claimDailyBonus();if(action==="quake")useEarthquake();if(action==="coin")useCoinBooster();if(action==="capacity")unlockCoinCapacity();if(action==="reset"){
